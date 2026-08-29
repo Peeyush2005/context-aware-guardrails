@@ -34,6 +34,7 @@ Requires Python and `uv` (repo pins 3.12 in `.python-version`; CI uses 3.12).
 | `GROQ_API_KEY` | Groq classifier / gateway | — | required when either provider is `groq` |
 | `GROQ_MODEL` | Groq classifier / gateway | `openai/gpt-oss-20b` | |
 | `GROQ_TIMEOUT` | Groq classifier / gateway | `10` | seconds |
+| `GXP_PROVIDER` | GxP classifier factory | unset (= none) | `keyword` enables the deterministic GxP classifier |
 | `POLICY_PATH` | policy engine | `policies/policy.yaml` | |
 | `AUDIT_DB_PATH` | audit log | `audit.db` | |
 

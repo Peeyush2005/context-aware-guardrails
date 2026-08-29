@@ -13,6 +13,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
+from domain.gxp_models import GxPAuditMeta
 from domain.models import (
     AuditEvent,
     ClaimVerificationMeta,
@@ -37,6 +38,7 @@ _COLUMNS_TO_MIGRATE: list[tuple[str, str]] = [
     ("optical", "TEXT"),
     ("sanitization", "TEXT"),
     ("claim_verification", "TEXT"),
+    ("gxp", "TEXT"),
 ]
 
 
@@ -73,6 +75,7 @@ def _get_conn() -> sqlite3.Connection:
             optical TEXT,
             sanitization TEXT,
             claim_verification TEXT,
+            gxp TEXT,
             timestamp TEXT NOT NULL
         )
         """
@@ -88,8 +91,8 @@ def log_event(event: AuditEvent) -> None:
             """INSERT INTO audit_log
                (conversation_id, prompt, user_role, risk_assessment,
                 policy_decision, llm, output_guardrail, optical, sanitization,
-                claim_verification, timestamp)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                claim_verification, gxp, timestamp)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 event.conversation_id,
                 event.prompt,
@@ -101,6 +104,7 @@ def log_event(event: AuditEvent) -> None:
                 event.optical.model_dump_json() if event.optical else None,
                 event.sanitization.model_dump_json() if event.sanitization else None,
                 event.claim_verification.model_dump_json() if event.claim_verification else None,
+                event.gxp.model_dump_json() if event.gxp else None,
                 event.timestamp.isoformat(),
             ),
         )
@@ -122,6 +126,7 @@ def _row_to_audit_event(row: tuple) -> AuditEvent:
         optical_json,
         sanitization_json,
         claim_verification_json,
+        gxp_json,
         timestamp,
     ) = row
     return AuditEvent(
@@ -141,6 +146,7 @@ def _row_to_audit_event(row: tuple) -> AuditEvent:
         claim_verification=ClaimVerificationMeta.model_validate_json(claim_verification_json)
         if claim_verification_json
         else None,
+        gxp=GxPAuditMeta.model_validate_json(gxp_json) if gxp_json else None,
         timestamp=datetime.fromisoformat(timestamp),
     )
 
@@ -162,7 +168,7 @@ def get_recent_events(conversation_id: str, limit: int = 10) -> list[AuditEvent]
         rows = conn.execute(
             """SELECT conversation_id, prompt, user_role, risk_assessment,
                policy_decision, llm, output_guardrail, optical, sanitization,
-               claim_verification, timestamp
+               claim_verification, gxp, timestamp
                FROM audit_log
                WHERE conversation_id = ?
                ORDER BY id DESC

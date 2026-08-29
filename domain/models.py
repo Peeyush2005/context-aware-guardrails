@@ -24,6 +24,7 @@ from domain.enums import (
     RiskLevel,
     VerificationStatus,
 )
+from domain.gxp_models import GxPAuditMeta
 
 
 class GuardrailRequest(BaseModel):
@@ -339,4 +340,5 @@ class AuditEvent(BaseModel):
     optical: OpticalAuditMeta | None = None
     sanitization: SanitizationAuditMeta | None = None
     claim_verification: ClaimVerificationMeta | None = None
+    gxp: GxPAuditMeta | None = None
     timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))

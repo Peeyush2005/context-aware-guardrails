@@ -3,12 +3,13 @@
 This module only wires the pieces together: it contains no business logic. The
 risk-classifier implementation is chosen by LLM_PROVIDER, the post-ALLOW
 generative gateway by LLM_GENERATION_PROVIDER, the post-generation output
-guardrail by OUTPUT_GUARDRAIL_PROVIDER, and the post-generation claim/evidence
-verifier by CLAIM_VERIFICATION_PROVIDER (all independent); see the respective
-factories in services/. Optical OCR is chosen by OPTICAL_OCR_PROVIDER. Caller
-identity comes from a verified HS256 bearer token (services/auth):
-/guardrail/evaluate and /guardrail/evaluate-image require it, and the role fed
-to the policy engine is the verified claim, never a request field.
+guardrail by OUTPUT_GUARDRAIL_PROVIDER, the post-generation claim/evidence
+verifier by CLAIM_VERIFICATION_PROVIDER, and the GxP classifier by
+GXP_PROVIDER (all independent); see the respective factories in services/.
+Optical OCR is chosen by OPTICAL_OCR_PROVIDER. Caller identity comes from a
+verified HS256 bearer token (services/auth): /guardrail/evaluate and
+/guardrail/evaluate-image require it, and the role fed to the policy engine
+is the verified claim, never a request field.
 
 REWRITE (text and image) means: transform the request into a policy-compliant
 representation via the unified SanitizationEngine before any LLM generation.
@@ -39,6 +40,7 @@ from fastapi.responses import JSONResponse  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
 from domain.enums import PolicyAction  # noqa: E402
+from domain.gxp_models import GxPAssessment, GxPAuditMeta  # noqa: E402
 from domain.models import (  # noqa: E402
     AuditEvent,
     ClaimVerificationMeta,
@@ -57,6 +59,7 @@ from services.audit.audit import log_event  # noqa: E402
 from services.claim_verification import build_audit_meta  # noqa: E402
 from services.claim_verification.factory import get_claim_verifier  # noqa: E402
 from services.claim_verification.models import unverified_failure_response  # noqa: E402
+from services.gxp_engine.factory import get_gxp_classifier  # noqa: E402
 from services.llm import LLMRequest  # noqa: E402
 from services.llm.factory import get_gateway  # noqa: E402
 from services.optical_guardrail.analyzer import OpticalAnalyzer  # noqa: E402
@@ -90,6 +93,7 @@ claim_verifier = get_claim_verifier()
 ocr_provider = get_ocr_provider()
 optical_analyzer = OpticalAnalyzer()
 sanitization_engine = get_sanitization_engine()
+gxp_classifier = get_gxp_classifier()
 
 # Safe, generic external reasons. Detailed policy reasons stay in the audit
 # record only — they are not echoed to callers.
@@ -100,6 +104,30 @@ _SAFE_REASONS = {
 
 _IMAGE_AUDIT_PROMPT = "[image input]"
 _TEXT_SANITIZED_AUDIT_PROMPT = "[text input; sanitized]"
+
+
+def _classify_gxp(
+    request: GuardrailRequest,
+    risk: RiskAssessment,
+) -> GxPAssessment | None:
+    """Run GxP classification if a classifier is configured; None otherwise."""
+    if gxp_classifier is None:
+        return None
+    return gxp_classifier.classify(request, risk)
+
+
+def _build_gxp_meta(gxp: GxPAssessment | None) -> GxPAuditMeta | None:
+    """Convert a GxPAssessment to audit metadata. None if not assessed."""
+    if gxp is None:
+        return None
+    return GxPAuditMeta(
+        assessed=True,
+        category=gxp.category,
+        impact=gxp.impact,
+        applicable_regulations=gxp.applicable_regulations,
+        requires_electronic_signature=gxp.requires_electronic_signature,
+        requires_audit_trail=gxp.requires_audit_trail,
+    )
 
 
 def _stop_response(decision_action: PolicyAction) -> dict[str, object]:
@@ -201,6 +229,7 @@ async def _generate_and_guard(
     user_role: str,
     trajectory: TrajectoryAssessment | None,
     decision: PolicyDecision,
+    gxp: GxPAssessment | None = None,
     input_type: str | None = None,
 ) -> tuple[
     LLMResult,
@@ -271,6 +300,7 @@ async def _generate_and_guard(
                 input_type=input_type,
                 trajectory=trajectory,
                 claims=claim_meta.assessment,
+                gxp=gxp,
             )
 
     return llm_result, output_result, claim_meta, effective_decision, generated
@@ -372,8 +402,10 @@ async def evaluate(
     verified_role: str = Depends(get_verified_role),
 ):
     risk = classifier.classify(request)
+    gxp = _classify_gxp(request, risk)
+    gxp_meta = _build_gxp_meta(gxp)
     trajectory = evaluate_conversation(request.conversation_id, risk)
-    decision = policy_engine.evaluate(risk, verified_role, trajectory=trajectory)
+    decision = policy_engine.evaluate(risk, verified_role, trajectory=trajectory, gxp=gxp)
 
     # BLOCK / REVIEW / CLARIFY (and any non-ALLOW/REWRITE): stop — no LLM.
     if decision.action not in (PolicyAction.ALLOW, PolicyAction.REWRITE):
@@ -385,19 +417,25 @@ async def evaluate(
                 risk_assessment=risk,
                 policy_decision=decision,
                 llm=LLMResult(attempted=False, succeeded=False),
+                gxp=gxp_meta,
             )
         )
-        return {
+        resp: dict[str, object] = {
             "decision": decision,
             "risk_assessment": risk,
             "input_type": "text",
             **_stop_response(decision.action),
         }
+        if gxp is not None:
+            resp["gxp_assessment"] = gxp
+        return resp
 
     sanitization_meta: SanitizationAuditMeta | None = None
     prompt_for_llm: str
     audit_prompt = request.prompt
     extra: dict[str, object] = {"input_type": "text"}
+    if gxp is not None:
+        extra["gxp_assessment"] = gxp
 
     if decision.action == PolicyAction.REWRITE:
         # REWRITE: sanitize first. Never send original sensitive text to the LLM.
@@ -413,6 +451,7 @@ async def evaluate(
                     policy_decision=decision,
                     llm=LLMResult(attempted=False, succeeded=False),
                     sanitization=sanitization_meta,
+                    gxp=gxp_meta,
                 )
             )
             return _fail_closed_review_response(decision=decision, risk=risk, extra=extra)
@@ -434,6 +473,7 @@ async def evaluate(
         user_role=verified_role,
         trajectory=trajectory,
         decision=decision,
+        gxp=gxp,
     )
 
     log_event(
@@ -447,6 +487,7 @@ async def evaluate(
             output_guardrail=output_result,
             sanitization=sanitization_meta,
             claim_verification=claim_meta,
+            gxp=gxp_meta,
         )
     )
 
@@ -497,9 +538,19 @@ async def evaluate_image(
 
     optical: OpticalAssessment = optical_analyzer.analyze(ocr_result, image=validated.data)
     risk = normalize_optical_assessment(optical)
+
+    # GxP classification for image inputs: build a synthetic GuardrailRequest
+    # so the keyword classifier can inspect OCR text.
+    image_gxp_request = GuardrailRequest(
+        prompt=optical.ocr_text,
+        conversation_id=conversation_id,
+    )
+    gxp = _classify_gxp(image_gxp_request, risk)
+    gxp_meta = _build_gxp_meta(gxp)
+
     trajectory = evaluate_conversation(conversation_id, risk)
     decision = policy_engine.evaluate(
-        risk, verified_role, input_type="image", trajectory=trajectory
+        risk, verified_role, input_type="image", trajectory=trajectory, gxp=gxp
     )
 
     optical_meta = OpticalAuditMeta(
@@ -539,15 +590,19 @@ async def evaluate_image(
                 policy_decision=decision,
                 llm=LLMResult(attempted=False, succeeded=False),
                 optical=optical_meta,
+                gxp=gxp_meta,
             )
         )
-        return {
+        resp_img: dict[str, object] = {
             "decision": decision,
             "risk_assessment": risk,
             "optical_assessment": optical_public,
             "input_type": "image",
             **_stop_response(decision.action),
         }
+        if gxp is not None:
+            resp_img["gxp_assessment"] = gxp
+        return resp_img
 
     sanitization_meta: SanitizationAuditMeta | None = None
     prompt_for_llm: str
@@ -556,6 +611,8 @@ async def evaluate_image(
         "input_type": "image",
         "optical_assessment": optical_public,
     }
+    if gxp is not None:
+        extra["gxp_assessment"] = gxp
 
     if decision.action == PolicyAction.REWRITE:
         san_result = _run_sanitization(
@@ -577,6 +634,7 @@ async def evaluate_image(
                     llm=LLMResult(attempted=False, succeeded=False),
                     optical=optical_meta,
                     sanitization=sanitization_meta,
+                    gxp=gxp_meta,
                 )
             )
             return _fail_closed_review_response(
@@ -603,6 +661,7 @@ async def evaluate_image(
         user_role=verified_role,
         trajectory=trajectory,
         decision=decision,
+        gxp=gxp,
         input_type="image",
     )
 
@@ -618,6 +677,7 @@ async def evaluate_image(
             optical=optical_meta,
             sanitization=sanitization_meta,
             claim_verification=claim_meta,
+            gxp=gxp_meta,
         )
     )
 

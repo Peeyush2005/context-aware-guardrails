@@ -19,6 +19,7 @@ from pathlib import Path
 import yaml
 
 from domain.enums import PolicyAction, RiskLevel
+from domain.gxp_models import GxPAssessment
 from domain.models import (
     ClaimEvidenceAssessment,
     PolicyDecision,
@@ -76,11 +77,12 @@ class PolicyEngine:
         input_type: str | None = None,
         trajectory: TrajectoryAssessment | None = None,
         claims: ClaimEvidenceAssessment | None = None,
+        gxp: GxPAssessment | None = None,
     ) -> PolicyDecision:
         version = self._policy.version
         try:
             for rule in self._policy.rules:
-                if self._rule_matches(rule, risk, user_role, input_type, trajectory, claims):
+                if self._rule_matches(rule, risk, user_role, input_type, trajectory, claims, gxp):
                     return PolicyDecision(
                         action=rule.action,
                         policy_id=rule.id,
@@ -112,6 +114,7 @@ class PolicyEngine:
         input_type: str | None = None,
         trajectory: TrajectoryAssessment | None = None,
         claims: ClaimEvidenceAssessment | None = None,
+        gxp: GxPAssessment | None = None,
     ) -> bool:
         # Rules with input_types only match when the caller supplies a matching
         # input_type (e.g. "image"). Empty input_types = unrestricted (text + image).
@@ -131,6 +134,15 @@ class PolicyEngine:
         # no claim logic of its own.
         if rule.claims_supported is not None:
             if claims is None or claims.all_verified != rule.claims_supported:
+                return False
+        # GxP conditions: evidence only. A rule requiring a specific GxP
+        # category or impact never matches when no GxP assessment is supplied,
+        # so callers without the GxP stage are unaffected (backwards-compatible).
+        if rule.gxp_category is not None:
+            if gxp is None or gxp.category != rule.gxp_category:
+                return False
+        if rule.gxp_impact is not None:
+            if gxp is None or gxp.impact != rule.gxp_impact:
                 return False
         if rule.risk_level is not None and rule.risk_level != risk.risk_level:
             return False

@@ -197,6 +197,27 @@ Lightweight ADR-style record. `DECIDED` = reflected in this repository today.
   principle while enabling end-to-end claim verification and evidence-based
   escalation to human review.
 
+### 16. GxP compliance classification: evidence-only regulatory plane
+
+- Status: DECIDED
+- Context: in a pharmaceutical setting, requests touching regulated areas (GMP,
+  GCP, GLP, GDP, GVP) carry distinct quality, compliance, and patient-safety
+  obligations that must be explicitly auditable and governable by policy rules.
+- Decision: implement a deterministic GxP classifier (`services/gxp_engine/`)
+  behind `GXP_PROVIDER` (default `keyword`, unset = skipped). The classifier
+  produces `GxPAssessment` (evidence only — no decision field). The deterministic
+  `PolicyEngine` evaluates GxP conditions (`gxp_category`, `gxp_impact`) and
+  applies rules (`GXP-CRITICAL-001`, `GXP-*-OPERATIONAL-001`) that route
+  regulated requests to `REVIEW` with required controls (`electronic_signature`,
+  `gxp_audit_trail`). GxP metadata is recorded on every `AuditEvent` via the
+  `gxp` column.
+- Reason: maintains strict separation between reasoning/evidence and deterministic
+  policy authority, preserves fail-closed behavior on classifier failure, and
+  provides full backwards compatibility (GxP rules never match when GxP assessment
+  is absent).
+- Consequences: downstream consumers can inspect GxP classification and required
+  compliance controls directly in API responses and audit logs.
+
 ## Open decisions
 
 ### Guardrail framework

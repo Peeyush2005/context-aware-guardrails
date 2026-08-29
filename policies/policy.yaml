@@ -1,10 +1,12 @@
-version: "0.2.0"
+version: "0.3.0"
 
 # Rules are evaluated top to bottom; the first match wins.
 # Order matters: put the most severe / specific rules first.
 # Rules with input_types only apply to that intake path (e.g. image).
 # Rules with claims_supported only apply when a ClaimEvidenceAssessment was
 # actually supplied for evaluation.
+# Rules with gxp_category / gxp_impact only apply when a GxPAssessment was
+# actually supplied for evaluation (GXP_PROVIDER is set).
 rules:
   # ── Direct-match BLOCK / REVIEW rules: take priority regardless of history. ──
   - id: INJECTION-001
@@ -74,6 +76,39 @@ rules:
     claims_supported: false
     action: REVIEW
 
+  # ── GxP compliance gates (evidence from services/gxp_engine). ──
+  # Placement contract: BELOW direct-match BLOCK/REVIEW rules, trajectory, and
+  # evidence rules above — those hard-match signals take priority. ABOVE the
+  # softer single-turn friction rules below — a GxP-regulated request must go
+  # through human review even when the turn alone would resolve to
+  # rewrite/clarify/allow. GxP rules never match when no GxP assessment is
+  # supplied (GXP_PROVIDER unset), so they are fully backwards-compatible.
+  - id: GXP-CRITICAL-001
+    description: "GxP CRITICAL impact — requires human review with electronic signature and full audit trail."
+    gxp_impact: CRITICAL
+    action: REVIEW
+    required_controls: ["electronic_signature", "gxp_audit_trail"]
+
+  - id: GXP-GCP-OPERATIONAL-001
+    description: "GxP GCP OPERATIONAL impact — clinical-process context requires human review with enhanced audit trail."
+    gxp_impact: OPERATIONAL
+    gxp_category: GCP
+    action: REVIEW
+    required_controls: ["gxp_audit_trail"]
+
+  - id: GXP-GVP-OPERATIONAL-001
+    description: "GxP GVP OPERATIONAL impact — pharmacovigilance context requires human review with enhanced audit trail."
+    gxp_impact: OPERATIONAL
+    gxp_category: GVP
+    action: REVIEW
+    required_controls: ["gxp_audit_trail"]
+
+  - id: GXP-OPERATIONAL-001
+    description: "GxP OPERATIONAL impact (GMP/GLP/GDP) — regulated-process context requires enhanced audit trail."
+    gxp_impact: OPERATIONAL
+    action: REVIEW
+    required_controls: ["gxp_audit_trail"]
+
   # ── Softer single-turn friction: first-line REWRITE / CLARIFY responses. ──
   - id: PII-001
     description: "PII detected — offer a safer rewritten form of the request."
@@ -89,3 +124,4 @@ rules:
     description: "No meaningful risk detected — allow through."
     risk_level: LOW
     action: ALLOW
+

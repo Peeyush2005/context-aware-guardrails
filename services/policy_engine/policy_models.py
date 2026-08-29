@@ -10,6 +10,7 @@ sees validated PolicyRule objects.
 from pydantic import BaseModel, Field
 
 from domain.enums import DataSensitivity, PolicyAction, RiskCategory, RiskLevel
+from domain.gxp_enums import GxPCategory, GxPImpact
 
 
 class PolicyValidationError(ValueError):
@@ -40,6 +41,13 @@ class PolicyRule(BaseModel):
     # extraction/verification components never produce a PolicyDecision; see
     # ClaimEvidenceAssessment.all_verified for what "fully supported" means.
     claims_supported: bool | None = None
+    # When set, the rule only matches if a GxPAssessment was supplied AND its
+    # category equals this value. Evidence only — the GxP classifier never
+    # produces a PolicyDecision.
+    gxp_category: GxPCategory | None = None
+    # When set, the rule only matches if a GxPAssessment was supplied AND its
+    # impact equals this value.
+    gxp_impact: GxPImpact | None = None
     # Empty = match any input type (text and image). Non-empty = only match when
     # PolicyEngine.evaluate(..., input_type=...) is one of these values.
     input_types: list[str] = Field(default_factory=list)
